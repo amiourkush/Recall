@@ -1,6 +1,7 @@
 import { Router } from "express";
 import Problem from "../models/Problem.js";
 import { auth } from "../middleware/auth.js";
+import cloudinary from "../../config/cloudinary.js";
 
 const router = Router();
 const intervals = [2, 7, 21, 45, 90];
@@ -14,6 +15,10 @@ function parseCodeforces(url) {
     return { contestId: m[1] || m[3], index: m[2] || m[4] };
   } catch { return null; }
 }
+
+
+
+
 
 router.post("/preview", auth, async (req, res) => {
   const url = String(req.body.url || "").trim();
@@ -60,20 +65,12 @@ router.post("/", auth, async (req, res) => {
 
 router.put("/:id", auth, async (req, res) => {
   try {
-    if (req.body.noteImages !== undefined) {
-      const imgs = Array.isArray(req.body.noteImages) ? req.body.noteImages : [];
-      const totalChars = imgs.reduce((n, img) => n + String(img?.dataUrl || "").length, 0);
-      if (imgs.length > 12) return res.status(413).json({ message: "You can attach up to 12 screenshots to one note." });
-      if (totalChars > 8_000_000) return res.status(413).json({ message: "Screenshots are too large together. Please remove one or two and save again." });
-      for (const img of imgs) {
-        if (!img || typeof img.dataUrl !== "string" || !img.dataUrl.startsWith("data:image/")) return res.status(400).json({ message: "One of the screenshots is invalid." });
-      }
-    }
+   
     const existing = await Problem.findOne({ _id: req.params.id, userId: req.user.userId });
     if (!existing) return res.status(404).json({ message: "Problem not found" });
     const update = {};
     if (req.body.notes !== undefined) update.notes = String(req.body.notes);
-    if (req.body.noteImages !== undefined) update.noteImages = Array.isArray(req.body.noteImages) ? req.body.noteImages : [];
+    
     for (const key of ["title","url","platform","contestId","index"]) if (req.body[key] !== undefined) update[key] = String(req.body[key] || "").trim();
     if (req.body.rating !== undefined) update.rating = req.body.rating === "" || req.body.rating == null ? null : Number(req.body.rating);
     if (req.body.tags !== undefined) update.tags = Array.isArray(req.body.tags) ? req.body.tags.map(String) : [];
@@ -85,6 +82,175 @@ router.put("/:id", auth, async (req, res) => {
     }
     res.json(await Problem.findOneAndUpdate({ _id: req.params.id, userId: req.user.userId }, update, { new: true, runValidators: true }));
   } catch (error) { console.error(error); res.status(400).json({ message: "Could not update problem" }); }
+});
+
+router.delete("/:id/note-images", auth, async (req, res) => {
+  try {
+    const { publicId } = req.query;
+
+    if (!publicId || typeof publicId !== "string") {
+      return res.status(400).json({
+        message: "Image publicId is required"
+      });
+    }
+
+    const problem = await Problem.findOne({
+      _id: req.params.id,
+      userId: req.user.userId
+    });
+
+    if (!problem) {
+      return res.status(404).json({
+        message: "Problem not found"
+      });
+    }
+
+    const image = problem.noteImages.find(
+      img => img.publicId === publicId
+    );
+
+    if (!image) {
+      return res.status(404).json({
+        message: "Image not found"
+      });
+    }
+
+    // Delete actual image from Cloudinary
+    await cloudinary.uploader.destroy(publicId, {
+      resource_type: "image"
+    });
+
+    // Delete image metadata from MongoDB
+    await Problem.updateOne(
+  {
+    _id: req.params.id,
+    userId: req.user.userId
+  },
+  {
+    $pull: {
+      noteImages: {
+        publicId
+      }
+    }
+  }
+);
+
+    res.json({
+      message: "Image deleted",
+      problem
+    });
+
+  } catch (error) {
+    console.error("Note image deletion failed:", error);
+
+    res.status(500).json({
+      message: "Could not delete screenshot"
+    });
+  }
+});
+
+router.get("/:id/note-images/signature", auth, async (req, res) => {
+  try {
+    const problem = await Problem.findOne({
+      _id: req.params.id,
+      userId: req.user.userId
+    });
+
+    if (!problem) {
+      return res.status(404).json({
+        message: "Problem not found"
+      });
+    }
+
+    if (problem.noteImages.length >= 12) {
+      return res.status(413).json({
+        message: "You can attach up to 12 screenshots to one note."
+      });
+    }
+
+    const timestamp = Math.floor(Date.now() / 1000);
+
+    const folder = "recall/note-images";
+
+    const signature = cloudinary.utils.api_sign_request(
+      {
+        timestamp,
+        folder
+      },
+      process.env.CLOUDINARY_API_SECRET
+    );
+
+    res.json({
+      timestamp,
+      signature,
+      folder,
+      cloudName: process.env.CLOUDINARY_CLOUD_NAME,
+      apiKey: process.env.CLOUDINARY_API_KEY
+    });
+
+  } catch (error) {
+    console.error("Cloudinary signature failed:", error);
+
+    res.status(500).json({
+      message: "Could not create upload signature"
+    });
+  }
+});
+
+router.post("/:id/note-images", auth, async (req, res) => {
+  try {
+    const problem = await Problem.findOne({
+      _id: req.params.id,
+      userId: req.user.userId
+    });
+
+    if (!problem) {
+      return res.status(404).json({
+        message: "Problem not found"
+      });
+    }
+
+    if (problem.noteImages.length >= 12) {
+      return res.status(413).json({
+        message: "You can attach up to 12 screenshots to one note."
+      });
+    }
+
+    const { url, publicId, name } = req.body;
+
+    if (
+      typeof url !== "string" ||
+      typeof publicId !== "string"
+    ) {
+      return res.status(400).json({
+        message: "Invalid image information."
+      });
+    }
+
+    problem.noteImages.push({
+      url,
+      publicId,
+      name: String(name || "screenshot")
+    });
+
+    await problem.save();
+
+    res.status(201).json({
+      image: {
+        url,
+        publicId,
+        name
+      },
+      problem
+    });
+
+  } catch (error) {
+    console.error("Saving image metadata failed:", error);
+
+    res.status(500).json({
+      message: "Could not save image"
+    });
+  }
 });
 
 router.post("/:id/toggle-bookmark", auth, async (req, res) => {

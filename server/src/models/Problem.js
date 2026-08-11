@@ -12,7 +12,13 @@ const problemSchema = new mongoose.Schema(
     tags: [{ type: String, trim: true }],
     solved: { type: Boolean, default: false },
     notes: { type: String, default: "" },
-    noteImages: [{ dataUrl: { type: String }, name: { type: String } }],
+    noteImages: [
+  {
+    url: { type: String, required: true },
+    publicId: { type: String, required: true },
+    name: { type: String }
+  }
+],
     bookmarked: { type: Boolean, default: false },
     nextReviewAt: { type: Date, default: Date.now },
     reviewCount: { type: Number, default: 0 },
